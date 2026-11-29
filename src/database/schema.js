@@ -109,7 +109,9 @@ export async function initDatabase(db) {
           is_hidden TEXT DEFAULT '0',
           sort_order INTEGER DEFAULT 0,
           history_partition_id INTEGER DEFAULT 0,
-          timestamp INTEGER DEFAULT 0
+          timestamp INTEGER DEFAULT 0,
+          service_checks TEXT DEFAULT '',
+          service_checks_updated_at INTEGER DEFAULT 0
         )
       `).run();
     } else {

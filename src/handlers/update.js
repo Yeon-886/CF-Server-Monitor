@@ -1,12 +1,13 @@
 import { saveMetricsHistory } from '../database/schema.js';
-import { getServerDetail, clearServerDetailCache, patchServerDetailCache } from '../utils/cache.js';
+import { getServerDetail, clearServerDetailCache, clearServersListCache, patchServerDetailCache } from '../utils/cache.js';
 import { evaluateTrafficAlert } from '../services/notification.js';
 import {
   DISK_IO_FIELD_TO_COLUMN,
   DISK_IO_METRIC_FIELDS,
   mergeMetricsIntoServer,
   coerceNumericMetricFields,
-  applyRequestIpFallback
+  applyRequestIpFallback,
+  normalizeServiceChecks
 } from '../utils/metrics.js';
 import { createErrorResponse, createUnauthorizedResponse, createBadRequestResponse } from '../utils/errors.js';
 import { ensureServerOptimization } from '../database/indexOptimization.js';
@@ -78,6 +79,33 @@ function normalizeTimestamp(value, fallback = Date.now()) {
   const ts = Number(value);
   if (!Number.isFinite(ts) || ts <= 0) return fallback;
   return ts < 10000000000 ? ts * 1000 : ts;
+}
+
+async function persistServiceChecks(db, serverDetail, metrics) {
+  const serviceChecks = normalizeServiceChecks(metrics?.service_checks);
+  if (!serviceChecks) return false;
+
+  const checkedAt = Number(serviceChecks.checkedAt);
+  const previous = Number(serverDetail?.service_checks_updated_at) || 0;
+  if (!Number.isFinite(checkedAt) || checkedAt <= previous) return false;
+
+  const serialized = JSON.stringify(serviceChecks);
+  try {
+    await db.prepare(`
+      UPDATE servers
+      SET service_checks = ?, service_checks_updated_at = ?
+      WHERE id = ?
+    `).bind(serialized, checkedAt, serverDetail.id).run();
+  } catch (error) {
+    if (/no such column|has no column/i.test(String(error?.message || error))) {
+      console.warn('[Update] service check columns are missing, run database upgrade');
+      return false;
+    }
+    throw error;
+  }
+
+  clearServersListCache();
+  return true;
 }
 
 export function normalizeAgentVersion(value) {
@@ -757,6 +785,7 @@ async function handleUpdateCore(request, env, ctx, discovery, authState = null) 
       latestSample.ts,
       agentVersion
     );
+    await persistServiceChecks(env.DB, serverDetail, latestMetrics);
 
     const broadcastSamples = toBroadcastSamples(id, samples, regionCode, agentVersion, latestMetrics);
     cacheLatestReportUpdate(id, broadcastSamples, Date.now());

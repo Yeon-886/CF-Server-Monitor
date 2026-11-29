@@ -189,6 +189,31 @@ export function isDisabledProbeMetric(value) {
   return value === false || value === 'false';
 }
 
+// 服务检测结果由 Agent 作为一个小型 JSON 快照上报。后端只接受带有效
+// checkedAt 的对象，并限制大小，避免异常探针把任意大对象写入服务器表。
+export function normalizeServiceChecks(value) {
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    const raw = parsed.trim();
+    if (!raw) return null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!isPlainMetricObject(parsed)) return null;
+  const checkedAt = Number(parsed.checkedAt ?? parsed.checked_at);
+  if (!Number.isFinite(checkedAt) || checkedAt <= 0) return null;
+  const result = { ...parsed, checkedAt };
+  try {
+    if (JSON.stringify(result).length > 64 * 1024) return null;
+  } catch {
+    return null;
+  }
+  return result;
+}
+
 // 将探针上报的指标字段统一转换为数字类型，与 /api/servers 的 servers[] 字段类型保持一致。
 // 数据库 D1 对 REAL/INTEGER 列返回 JS number，而探针 POST 的原始字段可能是字符串，
 // latestReportUpdates 和 WebSocket 推送直接透传探针数据，需要在此统一类型。
@@ -246,6 +271,18 @@ export function normalizeProbeMetricRow(metrics) {
 
 export function mergeMetricsIntoServer(server, metrics) {
   if (!metrics) return;
+
+  const serviceChecks = normalizeServiceChecks(metrics.service_checks);
+  if (serviceChecks) {
+    server.service_checks = serviceChecks;
+    server.service_checks_updated_at = serviceChecks.checkedAt;
+  } else if (typeof server.service_checks === 'string') {
+    const storedServiceChecks = normalizeServiceChecks(server.service_checks);
+    if (storedServiceChecks) {
+      server.service_checks = storedServiceChecks;
+      server.service_checks_updated_at = storedServiceChecks.checkedAt;
+    }
+  }
 
   server.cpu = metrics.cpu || 0;
   server.load_avg = metrics.load ?? metrics.load_avg ?? '0 0 0';
